@@ -1,0 +1,3 @@
+# Agent instructions
+
+This is a reusable public framework, not a personal health record. Keep Garmin credentials, canonical data, generated reports and private life events out of the repository. Use synthetic fixtures only. Preserve read-only Garmin access and allowlisted normalization. Offline charts must not fetch external scripts or upload data. Preserve missingness and calendar coverage; document metric changes and avoid medical claims. Keep Windows PowerShell setup and usage documented. Run `python -m unittest discover -s tests` before publishing changes. Sport-specific adapters belong in consumer projects.
