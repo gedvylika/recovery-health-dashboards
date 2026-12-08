@@ -95,3 +95,9 @@ Do not change a profile's key to a different person's key: history is merged, no
 ## Developers
 
 Python 3.10+; standard library only at runtime. No external chart JS/CDN. Run tests with `python -m unittest discover -s tests`. The package can also be installed with pip and the CLI used from any folder. See [architecture and metric definitions](docs/FRAMEWORK.md).
+
+## Optional AI-assisted recovery review
+
+Want more than charts? Use your own separate **private** GitHub repository for normalized
+snapshots and authorize ChatGPT to read it. Sharing is explicit and disabled by default.
+See [private GitHub + ChatGPT setup and weekly workflow](docs/AI_REVIEW.md).
