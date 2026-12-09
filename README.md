@@ -88,7 +88,8 @@ Do not change a profile's key to a different person's key: history is merged, no
 
 - `py` or `python` not found: install Python, close/reopen PowerShell, rerun setup.
 - HTTP 401/403: check that the key is valid for the Personal API; rerun sync with `-SaveKey` for the same account to replace it.
-- Temporary network/rate errors: retry later; saved history remains.
+- Waiting for the API key: use Windows PowerShell for hidden input. Git Bash running native Windows Python may require `winpty`; the sync refuses unsupported secure-input terminals. Do not enter a key on the command line.
+- Sync prints network request attempts, elapsed-time messages every 10 seconds, retry delays, date chunks and saved counts. Temporary network/rate errors: retry later; saved history remains.
 - Blank charts: your wearable/account may lack the metric, or there may be too few measurements for the selected rolling window. Select All history or a longer range. An empty profile can be built but has no measurements.
 - Older history after a fresh import: use `-HistoryFrom` to request the desired period; Garmin may return no data before a particular date.
 

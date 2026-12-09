@@ -6,7 +6,7 @@ import webbrowser
 from datetime import date,timedelta
 from pathlib import Path
 
-from .client import GarminClient, SyncError, read_key
+from .client import GarminClient, SyncError, read_key, progress
 from .wellness import sync_history
 from .report import build
 
@@ -41,17 +41,20 @@ def main(argv=None):
             elif not webbrowser.open(destination.as_uri()): print(destination)
             return 0
         if args.command=="sync":
+            progress("Starting standalone recovery sync.")
             today=date.today()
             if not 1<=args.days<=730: parser.error("--days must be 1–730")
             start=args.history_from or today-timedelta(days=args.days-1)
             if start>today: parser.error("--history-from must not be in the future")
             if args.save_key and db.exists():
                 print("Only use a replacement key for the SAME Garmin account. For another account, use a separate --home.")
+            progress(f"Sync range: {start} to {today}. Loading credentials...")
             key=read_key(home/"garmin-key",args.save_key,allow_env=False)
             client=GarminClient(key)
             del key
             counts=sync_history(client,start,today,db)
-            print("Sync complete:",", ".join(f"{k}={v}" for k,v in counts.items()))
+            print("Sync complete:",", ".join(f"{k}={v}" for k,v in counts.items()),flush=True)
+        progress("Building offline dashboards and CSV reports...")
         payload=build(db,out)
         measured=sum(r.get("overnight_ms") is not None for r in payload["days"])
         print(f"Built reports: {len(payload['days'])} calendar days; {measured} measured HRV nights. Open {out/'index.html'}")

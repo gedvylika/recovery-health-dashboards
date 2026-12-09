@@ -73,18 +73,21 @@ def chunks(start,end):
         start=hi+timedelta(days=1)
 
 def sync_history(client,start,end,db):
-    from .client import list_rows, normalize_hrv, SyncError
+    from .client import list_rows, normalize_hrv, SyncError, progress
     from .storage import load, atomic_save
     data=load(db)
     daily=data.setdefault("wellness",{})
     history=data.setdefault("activity_history",{})
     counts={"wellness_days":0,"sleep_days":0,"historical_hrv_days":0,"activity_summaries":0}
+    progress(f"Historical summaries: {start} to {end}.")
     for lo,hi in chunks(start,end):
+        progress(f"History chunk: {lo} to {hi}.")
         params={"startDate":lo,"endDate":hi}
         for path,wrappers,normalizer,target,count in [
             (None,(),None,data["hrv"],"historical_hrv_days"),
             (DAILY,("data","dailySummaries"),daily_row,daily,"wellness_days"),
             (SLEEP,("data","sleepSummaries"),sleep_row,daily,"sleep_days")]:
+            progress(f"Fetching {count}: {lo} to {hi}.")
             try:
                 rows=list(normalize_hrv(client.hrv(lo,hi))) if path is None else [normalizer(r) for r in list_rows(client.get(path,params),wrappers,count)]
                 for row in rows:
@@ -92,11 +95,13 @@ def sync_history(client,start,end,db):
                     merge_row(target,row)
                 counts[count]+=len(rows)
                 atomic_save(data,db)
+                progress(f"Saved {len(rows)} {count} observations.")
             except (KeyError,TypeError,ValueError) as e:
                 raise SyncError(f"Unexpected {count} format for {lo}–{hi}; previously saved data retained.") from None
         seen=set()
         staged={}
         for offset in range(0,100_000,100):
+            progress(f"Fetching historical activity summaries, offset {offset}.")
             rows=list_rows(client.activities(offset,lo,hi),("activities","activityList"),"activity history")
             n=len(seen)
             for r in rows:

@@ -1,5 +1,5 @@
 """Read-only official Garmin Personal API transport and HRV adapter."""
-import getpass, math, json, os, tempfile, time
+import getpass, math, json, os, sys, tempfile, time, threading, warnings
 import urllib.error, urllib.parse, urllib.request
 from pathlib import Path
 from datetime import date
@@ -20,24 +20,66 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def progress(message):
+    """Flush immediately; never pass credentials, raw URLs or response bodies."""
+    print(f"[Garmin] {message}", flush=True)
+
+
+def request_label(path):
+    if path == TOKEN_PATH: return "authentication"
+    if path == ACTIVITIES: return "activity list"
+    if path.startswith("/download-service/"): return "FIT download"
+    if path.startswith("/hrv-service/"): return "HRV"
+    if path.startswith("/usersummary-service/"): return "daily wellness"
+    if path.startswith("/sleep-service/"): return "sleep"
+    return "API request"
+
+
+def prompt_key():
+    # Native Windows Python in Git Bash/mintty may not have a real console.
+    # getpass can otherwise hang invisibly or fall back to echoing the secret.
+    progress("Waiting for your Personal API key (input is hidden; press Enter when done).")
+    if os.name == "nt" and not sys.stdin.isatty():
+        raise SyncError("Secure key input is unavailable in this terminal. Run in Windows PowerShell, or prefix the Git Bash command with winpty. Do not paste the key here.")
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            return getpass.getpass("Garmin Personal API key (hidden): ").strip()
+    except (getpass.GetPassWarning, EOFError):
+        raise SyncError("Secure key input is unavailable. Use an interactive terminal such as Windows PowerShell; do not enter your key on the command line.") from None
+
+
 class GarminClient:
     def __init__(self, key):
+        progress("Authenticating with Garmin Personal API...")
         self.opener = urllib.request.build_opener(NoRedirect())
         token = self.request(TOKEN_PATH, "ApiKey " + key, method="POST", accept="*/*")
         self.token = token.decode("utf-8").strip()
         if len(self.token.split(".")) != 3 or any(c.isspace() for c in self.token):
             raise SyncError("Unexpected token response; no data requested.")
+        progress("Authentication successful.")
 
     def request(self, path, auth, params=None, method="GET", accept="application/json"):
         url = BASE + path + ("?" + urllib.parse.urlencode(params) if params else "")
+        label = request_label(path)
         for attempt in range(4):
+            progress(f"{label}: request {attempt+1}/4 (socket timeout 45s).")
             req = urllib.request.Request(url, method=method, headers={
                 "Authorization": auth, "Accept": accept, "User-Agent": "recovery-health-dashboard/0.1"})
+            started = time.monotonic()
+            finished = threading.Event()
+            def heartbeat():
+                while not finished.wait(10):
+                    progress(f"{label}: still waiting ({int(time.monotonic()-started)}s elapsed).")
+            watcher = threading.Thread(target=heartbeat, daemon=True)
+            watcher.start()
+            delay = None
             try:
                 with self.opener.open(req, timeout=45) as res:
                     b = res.read(MAX_BYTES + 1)
                     if len(b) > MAX_BYTES:
                         raise SyncError("API response exceeds size limit.")
+                    progress(f"{label}: received response in {time.monotonic()-started:.1f}s.")
                     return b
             except urllib.error.HTTPError as e:
                 # Do not log HTTP bodies, URL query strings or credentials.
@@ -46,12 +88,19 @@ class GarminClient:
                     raise SyncError(f"Garmin authorization failed (HTTP {status}); check key/expiry.") from None
                 if status != 429 and status not in (500,502,503,504) or attempt == 3:
                     raise SyncError(f"Garmin request failed (HTTP {status}).") from None
-                delay = e.headers.get("Retry-After", "")
-                time.sleep(min(60, int(delay)) if delay.isdecimal() else 2**attempt)
+                retry_after = e.headers.get("Retry-After", "")
+                delay = min(60, int(retry_after)) if retry_after.isdecimal() else 2**attempt
+                progress(f"{label}: HTTP {status}; retrying in {delay}s.")
             except (urllib.error.URLError, TimeoutError):
                 if attempt == 3:
                     raise SyncError("Garmin connection failed; retry later.") from None
-                time.sleep(2**attempt)
+                delay = 2**attempt
+                progress(f"{label}: connection error or timeout; retrying in {delay}s.")
+            finally:
+                finished.set()
+                watcher.join()
+            if delay is not None:
+                time.sleep(delay)
 
     def get(self, path, params=None):
         raw = self.request(path, "Bearer " + self.token, params)
@@ -76,7 +125,7 @@ class GarminClient:
 def read_key(key_file, save_key=False, *, allow_env=True):
     key_file = Path(key_file)
     if save_key:
-        key = getpass.getpass("Garmin Personal API key (hidden): ").strip()
+        key = prompt_key()
         if not key:
             raise SyncError("Key cannot be empty.")
         key_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -89,15 +138,18 @@ def read_key(key_file, save_key=False, *, allow_env=True):
         finally:
             if os.path.exists(tmp):
                 os.unlink(tmp)
-        print("Key saved outside this repository in your user profile.")
+        progress("Key saved outside this repository in your user profile.")
         return key
     key = os.environ.get("GARMIN_PERSONAL_API_KEY") if allow_env else None
+    if key is not None:
+        progress("Using key from local environment.")
     if key is None and key_file.is_file():
+        progress("Using saved key from your local profile.")
         if os.name == "posix" and key_file.stat().st_mode & 0o077:
             raise SyncError("Key file is accessible to others; restrict permissions to 0600.")
         key = key_file.read_text(encoding="utf-8")
     if key is None:
-        key = getpass.getpass("Garmin Personal API key (hidden, not saved): ")
+        key = prompt_key()
     if not key.strip():
         raise SyncError("Key cannot be empty.")
     return key.strip()
@@ -121,6 +173,7 @@ def activity_ids(client, start, end):
     seen = set()
     for offset in range(0, 100_000, 100):
         before = len(seen)
+        progress(f"Listing activities: {start} to {end}, offset {offset}.")
         result = list_rows(client.activities(offset, start, end), ("activities","activityList"), "activity")
         for row in result:
             if not isinstance(row, dict):
